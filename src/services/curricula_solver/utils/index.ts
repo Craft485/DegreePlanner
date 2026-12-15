@@ -1,4 +1,4 @@
-import type { Course, CourseLookupTable, DegreePlan } from "../types";
+import type { Course, CourseLookupTable, DegreePlan } from "@/services/types";
 
 export type CourseWithLocksArray = Array<
   Omit<Course, "semesterLock"> & { semesterLock: number[] }
@@ -46,4 +46,54 @@ export function getCourseCodesSortedByNumber(
   return (courses as string[]).toSorted(
     (a, b) => +(/\d+/.exec(a) ?? [0])[0] - +(/\d+/.exec(b) ?? [0])[0],
   );
+}
+
+/**
+ * For a given course, gather all linked coreqs (immediate and distant)
+ * @param source Course to start gathering coreqs from
+ * @param courses flat list of courses in the plan
+ * @param result optional argument for an array ref to store the resulting list, this should ALWAYS be an empty array if provided
+ * @returns a list of coreqs
+ */
+export function getAllCoReqsLinkedToCourse(
+  source: Course,
+  courses: Course[],
+  result: Course[] = [],
+) {
+  const nextLayer: Course[] = [];
+  for (const coreq of source.coReqs) {
+    // Don't pick up a course we have already accounted for
+    const alreadyCounted = result.some((c) => c.courseCode === coreq);
+    if (alreadyCounted) {
+      continue;
+    }
+    const linkedCourse = courses.find((c) => c.courseCode === coreq);
+    if (!linkedCourse) {
+      continue;
+    }
+    nextLayer.push(linkedCourse);
+  }
+
+  const isOriginalSource = result.length === 0;
+  result.push(...nextLayer);
+
+  // Recurse over each new dep so that we can pick up any additional coreqs
+  for (const dependency of nextLayer) {
+    result = getAllCoReqsLinkedToCourse(dependency, courses, result);
+  }
+
+  // Prevent the original source from being counted as a coreq of itself
+  if (!isOriginalSource) {
+    result = result.filter((c) => c.courseCode !== source.courseCode);
+  }
+
+  return result;
+}
+
+export function courseListToLookupTable(courseList: Course[]) {
+  const result = {} as CourseLookupTable;
+  for (const course of courseList) {
+    result[course.courseCode] = course;
+  }
+  return result;
 }
