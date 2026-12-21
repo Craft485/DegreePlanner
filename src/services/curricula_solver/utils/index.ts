@@ -83,7 +83,7 @@ export function getAllCoReqsLinkedToCourse(
   }
 
   // Prevent the original source from being counted as a coreq of itself
-  if (!isOriginalSource) {
+  if (isOriginalSource) {
     result = result.filter((c) => c.courseCode !== source.courseCode);
   }
 
