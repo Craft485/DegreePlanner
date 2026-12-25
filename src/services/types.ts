@@ -1,3 +1,11 @@
+/** A set of opitional attributes denoting special quirks of a course */
+interface CourseAttributes {
+  /** Denotes a course as being a descendant OR sibling of a relatively locked course */
+  implicitRelLock?: boolean;
+  /** An emergent property that acts as a short hand for reading what semester a course has been placed in */
+  semester?: number;
+}
+
 export interface Course {
   courseCode: string;
   courseName: string;
@@ -7,6 +15,7 @@ export interface Course {
   coReqs: string[];
   postReqs: string[];
   semesterLock: number[] | undefined;
+  attributes?: CourseAttributes;
 }
 
 export interface CourseLookupTable {
