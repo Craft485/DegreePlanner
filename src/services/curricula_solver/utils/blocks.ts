@@ -1,68 +1,103 @@
+import { DEFAULT_SEMESTER_CREDIT_CAP } from "@/services/curricula_solver/defaults";
 import type { Course, DegreePlan } from "@/services/types";
 import { getCoursePath } from "@/utils";
 import { courseListToLookupTable, getAllCoReqsLinkedToCourse } from ".";
 import { TopologicalSort } from "./topo_sort";
 
 export interface Block {
-  in: string[];
-  out: string[];
+  _entityType: "BLOCK";
+  preReqs: string[];
+  postReqs: string[];
   courses: Course[];
 }
 
 export const FLAGS = {
+  /** The course/block has a prereq that cannot be found in the current plan */
   MISSING_PREREQ_FLAG: "MISSING_PREREQ",
+  /** The course/block cannot fit into the current plan because it would require more semesters than are currently in place */
   SEMESTER_OVERFLOW_FLAG: "SEMESTER_OVERFLOW",
+  /** The course/block cannot fit into the current plan because there is not enough space between its latest prereq and earliest postreq */
   MISSING_GAP_FOR_BLOCK_FLAG: "MISSING_GAP_FOR_BLOCK",
+  /** The course/block, if placed, would cause at least one semester to be over the max credit hour limit (which is 18 by default) */
+  CREDIT_OVERFLOW_FLAG: "CREDIT_OVERFLOW",
 } as const;
 
 /**
  * Utility function to determine certain features of a blocks potential placement in a degree plan. Actual placement logic is to be done by the optimizer
  */
 export function checkForBlockReadyToBePlaced(plan: DegreePlan, block: Block) {
-  const blockPrereqs = new Set(block.in);
-  const blockPostreqs = new Set(block.out);
-  const flags: Set<(typeof FLAGS)[keyof typeof FLAGS]> = new Set();
-  const courseList = plan.semesters.flat();
+  // Some of the block's courses may already be in the plan (e.g. locked courses), skip them so they are not counted twice
+  const blockCourseCodes = new Set(block.courses.map((c) => c.courseCode));
+  const semesterIndexByCourseCode = new Map<string, number>();
+  const creditsPerSemester: number[] = [];
+  for (const [semesterIndex, semester] of plan.semesters.entries()) {
+    let semesterCredits = 0;
+    for (const course of semester) {
+      if (!blockCourseCodes.has(course.courseCode)) {
+        semesterIndexByCourseCode.set(course.courseCode, semesterIndex);
+        semesterCredits += course.credits;
+      }
+    }
+    creditsPerSemester.push(semesterCredits);
+  }
 
-  // Check that the blocks prereqs are placed
-  for (const prereq of block.in) {
-    if (!courseList.some((course) => course.courseCode === prereq)) {
-      flags.add("MISSING_PREREQ");
-      break;
+  // Split the block into layers, where each layer takes up one semester
+  // TopologicalSort keeps coreqs in the same layer, and will only return courses since it is only given courses
+  const layers = TopologicalSort(block.courses) as Course[][];
+  const creditsPerLayer = layers.map((layer) =>
+    layer.reduce((total, course) => total + course.credits, 0),
+  );
+
+  // Find the range of semesters the first layer could start in based on the prereqs and postreqs already in the plan
+  let earliestStart = 0;
+  let latestStart = Number.POSITIVE_INFINITY;
+  for (const [layerIndex, layer] of layers.entries()) {
+    for (const course of layer) {
+      for (const prereq of course.preReqs) {
+        const prereqIndex = semesterIndexByCourseCode.get(prereq);
+        if (prereqIndex !== undefined) {
+          earliestStart = Math.max(earliestStart, prereqIndex + 1 - layerIndex);
+        }
+      }
+      for (const postreq of course.postReqs) {
+        const postreqIndex = semesterIndexByCourseCode.get(postreq);
+        if (postreqIndex !== undefined) {
+          latestStart = Math.min(latestStart, postreqIndex - 1 - layerIndex);
+        }
+      }
     }
   }
 
-  // Check the minimum number of semesters this block needs
-  const topologicalSortOfBlock = TopologicalSort(block.courses);
-  const minSemesterSpanOfBlock = topologicalSortOfBlock.length;
-  const courseListSortedBySemester = courseList.sort(
-    (a, b) => (b.attributes?.semester || 0) - (a.attributes?.semester || 0),
+  const validStarts: number[] = [];
+  const lastValidStart = Math.min(
+    latestStart,
+    plan.semesters.length - layers.length,
   );
-  const latestPrereqOccurance = courseListSortedBySemester.find((c) =>
-    blockPrereqs.has(c.courseCode),
-  );
-  const availableSemesterSpace =
-    minSemesterSpanOfBlock - (latestPrereqOccurance?.attributes?.semester || 0);
-  if (availableSemesterSpace < minSemesterSpanOfBlock) {
-    flags.add("SEMESTER_OVERFLOW");
+  for (let start = earliestStart; start <= lastValidStart; start++) {
+    validStarts.push(start);
   }
 
-  const earliestPostreqOccurance = courseListSortedBySemester
-    .toReversed()
-    .find((c) => blockPostreqs.has(c.courseCode));
-  if (
-    earliestPostreqOccurance &&
-    earliestPostreqOccurance.attributes?.semester !== undefined
-  ) {
-    const gap =
-      earliestPostreqOccurance.attributes.semester -
-      (latestPrereqOccurance?.attributes?.semester ?? 1);
-    if (gap < minSemesterSpanOfBlock) {
-      flags.add("MISSING_GAP_FOR_BLOCK");
-    }
-  }
+  // Typed as a record so that adding to FLAGS without adding a condition here is a type error
+  const flagConditions: Record<(typeof FLAGS)[keyof typeof FLAGS], boolean> = {
+    [FLAGS.MISSING_PREREQ_FLAG]: block.preReqs.some(
+      (prereq) => !semesterIndexByCourseCode.has(prereq),
+    ),
+    [FLAGS.SEMESTER_OVERFLOW_FLAG]:
+      earliestStart + layers.length > plan.semesters.length,
+    [FLAGS.MISSING_GAP_FOR_BLOCK_FLAG]: earliestStart > latestStart,
+    // Only flagged when the block has somewhere to go and every option goes over the limit
+    [FLAGS.CREDIT_OVERFLOW_FLAG]:
+      validStarts.length > 0 &&
+      validStarts.every((start) =>
+        creditsPerLayer.some(
+          (layerCredits, layerIndex) =>
+            creditsPerSemester[start + layerIndex] + layerCredits >
+            DEFAULT_SEMESTER_CREDIT_CAP,
+        ),
+      ),
+  };
 
-  return flags;
+  return new Set(Object.values(FLAGS).filter((flag) => flagConditions[flag]));
 }
 
 function getBlockContentsBasedOnRelativeCourseLock(
@@ -123,8 +158,9 @@ export function generateBlocks(courseList: Course[]) {
       const outEdges: Set<string> = new Set();
       const coursesInBlock: Set<Course> = new Set([course]);
       const newBlock = {
-        in: [],
-        out: [],
+        _entityType: "BLOCK",
+        preReqs: [],
+        postReqs: [],
         courses: [],
       } as Block;
 
@@ -166,8 +202,8 @@ export function generateBlocks(courseList: Course[]) {
         }
       }
 
-      newBlock.in = Array.from(inEdges);
-      newBlock.out = Array.from(outEdges);
+      newBlock.preReqs = Array.from(inEdges);
+      newBlock.postReqs = Array.from(outEdges);
 
       for (const courseInBlock of newBlock.courses) {
         remainingCourses.delete(courseInBlock.courseCode);
@@ -231,8 +267,8 @@ export function generateBlocks(courseList: Course[]) {
             }
           }
         }
-        currBlock.in = Array.from(newInEdges);
-        currBlock.out = Array.from(newOutEdges);
+        currBlock.preReqs = Array.from(newInEdges);
+        currBlock.postReqs = Array.from(newOutEdges);
       }
 
       cleanedResult.push(currBlock);

@@ -1,0 +1,1 @@
+export const DEFAULT_SEMESTER_CREDIT_CAP = 18;
