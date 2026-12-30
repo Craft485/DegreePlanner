@@ -1,3 +1,5 @@
+import type { Block } from "./curricula_solver/utils/blocks";
+
 /** A set of opitional attributes denoting special quirks of a course */
 interface CourseAttributes {
   /** Denotes a course as being a descendant OR sibling of a relatively locked course */
@@ -7,6 +9,7 @@ interface CourseAttributes {
 }
 
 export interface Course {
+  _entityType: "COURSE";
   courseCode: string;
   courseName: string;
   credits: number;
@@ -39,3 +42,5 @@ export interface Program {
   ProgramTitle: string;
   DegreeCode: string;
 }
+
+export type SchedulableEntity = Block | Course;

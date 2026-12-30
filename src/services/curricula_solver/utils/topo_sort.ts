@@ -1,10 +1,5 @@
-import type { Course } from "@/services/types";
-import type { Block } from "./blocks";
-
-type SchedulableEntity = (Block | Course) & {
-  courseCode?: string;
-  courses?: Course[];
-};
+import type { Course, SchedulableEntity } from "@/services/types";
+import { getAllCoReqsLinkedToCourse } from ".";
 
 /**
  * Implementation of Kahn's Algorithm inspired by {@link https://www.geeksforgeeks.org/dsa/topological-sorting/ | GeeksForGeeks}
@@ -20,18 +15,32 @@ export function TopologicalSort(
   while (remaining.size > 0) {
     const nextLayer = [] as SchedulableEntity[];
     buildLayer: for (const item of remaining) {
+      if (placed.has(item)) {
+        continue;
+      }
+      const coreqsOfCurrentItem =
+        item._entityType === "COURSE"
+          ? getAllCoReqsLinkedToCourse(item, courseList as Course[])
+          : [];
+      const entitiesFromThisPass: SchedulableEntity[] = [
+        item,
+        ...coreqsOfCurrentItem,
+      ];
       // If we cannot find any unplaced entities that point at the current item,
       // then add the current item to the current layer
       for (const unplacedEntity of remaining) {
         // Attempt to determine if the item CANNOT be added to the current layer
         // to do this, we must first narrow down if the item is a block or a course
-        // TODO: Make the type narrowing here simplier by adding some entity flag to both blocks and courses
-        if (
-          item?.courseCode &&
-          unplacedEntity.postReqs.includes(item.courseCode)
-        ) {
-          continue buildLayer;
-        } else if (Array.isArray(item?.courses)) {
+        if (item._entityType === "COURSE") {
+          if (
+            unplacedEntity.postReqs.includes(item.courseCode) ||
+            coreqsOfCurrentItem.some((coreq) =>
+              unplacedEntity.postReqs.includes(coreq.courseCode),
+            )
+          ) {
+            continue buildLayer;
+          }
+        } else if (item._entityType === "BLOCK") {
           const coursesInBlock = new Set(item.courses.map((c) => c.courseCode));
           if (unplacedEntity.postReqs.some((s) => coursesInBlock.has(s))) {
             continue buildLayer;
@@ -41,8 +50,10 @@ export function TopologicalSort(
 
       // None of the unplaced entities are pointing at this item, so it has an indegree of 0
       // add it to the next layer
-      nextLayer.push(item);
-      placed.add(item);
+      nextLayer.push(...entitiesFromThisPass);
+      entitiesFromThisPass.forEach((entityInPass) => {
+        placed.add(entityInPass);
+      });
     }
     // Remove the current layer from the set of remaining entities
     remaining = remaining.difference(placed);
